@@ -9,6 +9,9 @@ Static page cache that replaces WP Rocket. PHP writes `wp-content/cache/nz/{host
 - **Cached:** anonymous HTTPS GET, no query string, 200 HTML responses.
 - **Never cached:** logged-in users, WooCommerce cart/checkout/account, carts and sessions (cookies), search, 404, previews, password-protected posts, responses with `Set-Cookie` or `Cache-Control: no-cache`, `DONOTCACHEPAGE`.
 - **Purge:** whole site on publish/update/delete, menu, term, widget, theme, plugin and Oxygen changes; admin bar "Vymazať cache"; `wp --url=<site> nz-cache purge`.
+- **Warming:** purged sites are re-crawled from their sitemap within 5 min (1 req/s, max 300 pages).
+- **Front-end:** cached pages get `loading="lazy"` on images (except the first two) and iframes, and a `fonts.gstatic.com` preconnect when Google Fonts is used. Heartbeat polls every 60 s.
+- **Settings:** Network Admin → Settings → NZ Cache sets each feature (cache, lazyload, preconnect, warming, heartbeat + interval) for all sites; Tools → NZ Cache on a site (super admins) overrides it per site (inherit / on / off). Saving purges the affected cache.
 - **Coexistence:** does nothing on a site while WP Rocket is active there, so sites migrate one by one.
 
 ### Install
@@ -18,6 +21,11 @@ Static page cache that replaces WP Rocket. PHP writes `wp-content/cache/nz/{host
 3. Expiry (pages hold nonces and dated content), in the crontab of a `www-data` group member:
    ```
    */15 * * * * find /srv/www/wordpress/wp-content/cache/nz -name index.html -mmin +600 -delete
+   ```
+4. HTTP/2 (server, once): `sudo a2enmod http2 && sudo systemctl reload apache2` — the module's default conf already sets `Protocols h2 h2c http/1.1`.
+5. Warming after purge (`scripts/nz-cache-warm.sh` → `/home/martin/nz-cache-warm.sh`), same crontab:
+   ```
+   */5 * * * * flock -n /tmp/nz-cache-warm.lock /home/martin/nz-cache-warm.sh >> /home/martin/nz-cache-warm.log 2>&1
    ```
 
 ### Migrate a site from WP Rocket
