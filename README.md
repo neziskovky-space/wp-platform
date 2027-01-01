@@ -8,7 +8,7 @@ Static page cache that replaces WP Rocket. PHP writes `wp-content/cache/nz/{host
 
 - **Cached:** anonymous HTTPS GET, no query string, 200 HTML responses.
 - **Never cached:** logged-in users, WooCommerce cart/checkout/account, carts and sessions (cookies), search, 404, previews, password-protected posts, responses with `Set-Cookie` or `Cache-Control: no-cache`, `DONOTCACHEPAGE`.
-- **Purge:** whole site on publish/update/delete, menu, term, widget, theme, plugin and Oxygen changes; admin bar "Vymazať cache"; `wp --url=<site> nz-cache purge`.
+- **Purge:** whole site on publish/update/delete, menu, term, widget, theme, plugin and Oxygen changes, and when Elementor clears its CSS; all sites after a plugin, theme or core install or update; admin bar "Vymazať cache"; `wp --url=<site> nz-cache purge`.
 - **Warming:** purged sites are re-crawled from their sitemap within 5 min (1 req/s, max 300 pages).
 - **Front-end:** cached pages get `loading="lazy"` on images (except the first two) and iframes, and a `fonts.gstatic.com` preconnect when Google Fonts is used. Heartbeat polls every 60 s.
 - **Settings:** Network Admin → Settings → NZ Cache sets each feature (cache, lazyload, preconnect, warming, heartbeat + interval) for all sites; Tools → NZ Cache on a site (super admins) overrides it per site (inherit / on / off). Saving purges the affected cache.

@@ -51,4 +51,11 @@ assert(nz_cache_resolve(['lazyload' => false], ['lazyload' => 'on'], 'lazyload')
 assert(nz_cache_resolve(['lazyload' => true], ['lazyload' => 'off'], 'lazyload') === false);
 assert(nz_cache_resolve([], ['lazyload' => 'junk'], 'lazyload') === true);
 
+assert(nz_cache_code_changed(['action' => 'update', 'type' => 'plugin', 'plugins' => ['elementor/elementor.php']]));
+assert(nz_cache_code_changed(['action' => 'install', 'type' => 'plugin'])); // rollback by reinstall
+assert(nz_cache_code_changed(['action' => 'update', 'type' => 'core']));
+assert(!nz_cache_code_changed(['action' => 'update', 'type' => 'translation']));
+assert(!nz_cache_code_changed([]));
+assert(!nz_cache_code_changed(null));
+
 echo "ok\n";

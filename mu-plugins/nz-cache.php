@@ -160,6 +160,16 @@ foreach (['deleted_post', 'edited_term', 'created_term', 'delete_term', 'wp_upda
 	'activated_plugin', 'deactivated_plugin', 'update_option_sidebars_widgets', 'woocommerce_product_set_stock', 'woocommerce_variation_set_stock'] as $hook) {
 	add_action($hook, 'nz_cache_purge_site');
 }
+// Elementor deletes its generated CSS on updates, sometimes only on a site's next visit; cached pages still link to it.
+add_action('elementor/core/files/clear_cache', 'nz_cache_purge_site');
+/** New plugin, theme or core files? Installs count: a rollback is one. Translations don't. Pure: tested in tests/. */
+function nz_cache_code_changed($extra): bool {
+	return is_array($extra) && in_array($extra['type'] ?? '', ['plugin', 'theme', 'core'], true);
+}
+// Any site may use the updated code. Late priority: after the plugins' own cleanup.
+add_action('upgrader_process_complete', function ($upgrader, $extra) {
+	if (nz_cache_code_changed($extra)) nz_cache_purge_all();
+}, 99, 2);
 // Oxygen saves global styles (classes, selectors, stylesheets, colors, settings) as options.
 add_action('updated_option', function ($name) {
 	if (preg_match('/^(oxygen_vsb_|ct_global_settings|ct_style_|ct_components_classes|ct_custom_selectors)/', $name)) nz_cache_purge_site();
