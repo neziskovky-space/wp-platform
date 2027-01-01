@@ -38,8 +38,47 @@ function nz_cache_storable(int $status, array $headers, string $html): bool {
 	return true;
 }
 
+/** Front-end speed fixes applied to cached pages (WP Rocket's lazyload + preconnect). Pure: tested in tests/. */
+function nz_cache_optimize_html(string $html, bool $lazyload = true, bool $preconnect = true): string {
+	// Oxygen image elements don't get core's loading="lazy". Skip the first two <img>: logo and likely LCP image.
+	$n = 0;
+	if ($lazyload) $html = preg_replace_callback('/<(img|iframe)\b[^>]*>/i', function ($m) use (&$n) {
+		$is_img = strtolower($m[1]) === 'img';
+		if (($is_img && ++$n <= 2) || preg_match('/\sloading\s*=/i', $m[0])) return $m[0];
+		return preg_replace('/^<(img|iframe)\b/i', '<$1 loading="lazy"', $m[0]);
+	}, $html);
+	if ($preconnect && str_contains($html, 'fonts.googleapis.com') &&!preg_match('/preconnect[^>]+fonts\.gstatic\.com/i', $html)) {
+		$html = preg_replace('/<head\b[^>]*>/i', '$0<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>', $html, 1);
+	}
+	return $html;
+}
+
+// Features configurable in Network Admin > Settings > NZ Cache (defaults) and per site in Tools > NZ Cache (super admins).
+const NZ_CACHE_FEATURES = [
+	'cache' => 'Cache stránok',
+	'lazyload' => 'Lazyload obrázkov a iframe',
+	'preconnect' => 'Preconnect pre Google Fonts',
+	'warm' => 'Predohriatie cache po vymazaní',
+	'heartbeat' => 'Spomalený Heartbeat',
+];
+
+/** Per-site 'on'/'off' wins, else the network value, else on. Pure: tested in tests/. */
+function nz_cache_resolve(array $network, array $site, string $feature): bool {
+	$s = $site[$feature] ?? 'inherit';
+	if ($s === 'on' || $s === 'off') return $s === 'on';
+	return (bool) ($network[$feature] ?? true);
+}
+
+function nz_cache_network_options(): array {
+	return (array) get_site_option('nz_cache_network', []);
+}
+
+function nz_cache_on(string $feature): bool {
+	return nz_cache_resolve(nz_cache_network_options(), (array) get_option('nz_cache_site', []), $feature);
+}
+
 function nz_cache_active(): bool {
-	return !defined('WP_ROCKET_VERSION');
+	return !defined('WP_ROCKET_VERSION') && nz_cache_on('cache');
 }
 
 function nz_cache_request_cacheable(): bool {
@@ -59,6 +98,7 @@ add_action('template_redirect', function () {
 	ob_start(function ($html) use ($file) {
 		// DONOTCACHEPAGE can be defined late (e.g. by a shortcode while rendering).
 		if (defined('DONOTCACHEPAGE') || !nz_cache_storable(http_response_code() ?: 200, headers_list(), $html)) return $html;
+		$html = nz_cache_optimize_html($html, nz_cache_on('lazyload'), nz_cache_on('preconnect'));
 		nz_cache_write($file, $html . "\n<!-- nz-cache " . gmdate('c') . ' -->');
 		return $html;
 	});
@@ -88,12 +128,21 @@ function nz_cache_rmdir(string $dir): void {
 	@rmdir($trash);
 }
 
-/** Purge the current site (both apex and www host). */
+/** Purge the current site (both apex and www host) and flag it for scripts/nz-cache-warm.sh. */
 function nz_cache_purge_site(): void {
 	$host = strtolower((string) parse_url(home_url(), PHP_URL_HOST));
 	if ($host === '') return;
 	$bare = preg_replace('/^www\./', '', $host);
 	foreach ([$bare, 'www.' . $bare] as $h) nz_cache_rmdir(NZ_CACHE_DIR . '/' . $h);
+	if (nz_cache_active() && nz_cache_on('warm')) @file_put_contents(NZ_CACHE_DIR . '/.warm-' . $bare, home_url('/'));
+}
+
+function nz_cache_purge_all(): void {
+	foreach (get_sites(['fields' => 'ids', 'number' => 0]) as $id) {
+		switch_to_blog($id);
+		nz_cache_purge_site();
+		restore_current_blog();
+	}
 }
 
 // ponytail: whole-site purge on any change; sites are small. Per-URL purge if a site gets big.
@@ -111,9 +160,95 @@ foreach (['deleted_post', 'edited_term', 'created_term', 'delete_term', 'wp_upda
 	'activated_plugin', 'deactivated_plugin', 'update_option_sidebars_widgets', 'woocommerce_product_set_stock', 'woocommerce_variation_set_stock'] as $hook) {
 	add_action($hook, 'nz_cache_purge_site');
 }
+// Elementor deletes its generated CSS on updates, sometimes only on a site's next visit; cached pages still link to it.
+add_action('elementor/core/files/clear_cache', 'nz_cache_purge_site');
+/** New plugin, theme or core files? Installs count: a rollback is one. Translations don't. Pure: tested in tests/. */
+function nz_cache_code_changed($extra): bool {
+	return is_array($extra) && in_array($extra['type'] ?? '', ['plugin', 'theme', 'core'], true);
+}
+// Any site may use the updated code. Late priority: after the plugins' own cleanup.
+add_action('upgrader_process_complete', function ($upgrader, $extra) {
+	if (nz_cache_code_changed($extra)) nz_cache_purge_all();
+}, 99, 2);
 // Oxygen saves global styles (classes, selectors, stylesheets, colors, settings) as options.
 add_action('updated_option', function ($name) {
 	if (preg_match('/^(oxygen_vsb_|ct_global_settings|ct_style_|ct_components_classes|ct_custom_selectors)/', $name)) nz_cache_purge_site();
+});
+
+// WP Rocket "reduce Heartbeat": fewer uncached admin-ajax calls from open editor tabs. Post locking still works.
+add_filter('heartbeat_settings', function ($s) {
+	if (nz_cache_on('heartbeat')) $s['interval'] = (int) (nz_cache_network_options()['heartbeat_interval'] ?? 60);
+	return $s;
+});
+
+// Network defaults: Network Admin > Settings > NZ Cache.
+add_action('network_admin_menu', function () {
+	add_submenu_page('settings.php', 'NZ Cache', 'NZ Cache', 'manage_network_options', 'nz-cache', function () {
+		$o = nz_cache_network_options();
+		echo '<div class="wrap"><h1>NZ Cache — predvolené pre všetky stránky</h1>';
+		if (isset($_GET['updated'])) echo '<div class="notice notice-success"><p>Uložené, cache všetkých stránok vymazaná.</p></div>';
+		echo '<p>Jednotlivé stránky môžu nastavenie prepísať v Nástroje → NZ Cache.</p>';
+		echo '<form method="post" action="' . esc_url(network_admin_url('edit.php?action=nz_cache')) . '">';
+		wp_nonce_field('nz_cache_network');
+		echo '<table class="form-table">';
+		foreach (NZ_CACHE_FEATURES as $f => $label) {
+			printf('<tr><th>%s</th><td><label><input type="checkbox" name="nz[%s]" value="1"%s> zapnuté</label></td></tr>',
+				esc_html($label), esc_attr($f), checked($o[$f] ?? true, true, false));
+		}
+		printf('<tr><th>Heartbeat interval (s)</th><td><input type="number" min="15" max="120" name="nz[heartbeat_interval]" value="%d"></td></tr>',
+			(int) ($o['heartbeat_interval'] ?? 60));
+		echo '</table>';
+		submit_button('Uložiť a vymazať cache všetkých stránok');
+		echo '</form></div>';
+	});
+});
+add_action('network_admin_edit_nz_cache', function () {
+	if (!current_user_can('manage_network_options')) wp_die('Forbidden', 403);
+	check_admin_referer('nz_cache_network');
+	$in = (array) wp_unslash($_POST['nz'] ?? []);
+	$o = [];
+	foreach (NZ_CACHE_FEATURES as $f => $_) $o[$f] = !empty($in[$f]);
+	$o['heartbeat_interval'] = max(15, min(120, (int) ($in['heartbeat_interval'] ?? 60)));
+	update_site_option('nz_cache_network', $o);
+	nz_cache_purge_all(); // a feature switch changes every cached page
+	wp_safe_redirect(add_query_arg(['page' => 'nz-cache', 'updated' => 1], network_admin_url('settings.php')));
+	exit;
+});
+
+// Per-site override: Tools > NZ Cache, super admins only.
+add_action('admin_menu', function () {
+	add_management_page('NZ Cache', 'NZ Cache', 'manage_network_options', 'nz-cache', function () {
+		$o = (array) get_option('nz_cache_site', []);
+		$net = nz_cache_network_options();
+		echo '<div class="wrap"><h1>NZ Cache — táto stránka</h1>';
+		if (isset($_GET['updated'])) echo '<div class="notice notice-success"><p>Uložené, cache stránky vymazaná.</p></div>';
+		echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '"><input type="hidden" name="action" value="nz_cache_site">';
+		wp_nonce_field('nz_cache_site');
+		echo '<table class="form-table">';
+		foreach (NZ_CACHE_FEATURES as $f => $label) {
+			$cur = $o[$f] ?? 'inherit';
+			echo '<tr><th>' . esc_html($label) . '</th><td>';
+			foreach (['inherit' => 'ako sieť (' . (($net[$f] ?? true) ? 'zapnuté' : 'vypnuté') . ')', 'on' => 'zapnuté', 'off' => 'vypnuté'] as $v => $t) {
+				printf('<label style="margin-right:1em"><input type="radio" name="nz[%s]" value="%s"%s> %s</label>',
+					esc_attr($f), esc_attr($v), checked($cur, $v, false), esc_html($t));
+			}
+			echo '</td></tr>';
+		}
+		echo '</table>';
+		submit_button('Uložiť a vymazať cache stránky');
+		echo '</form></div>';
+	});
+});
+add_action('admin_post_nz_cache_site', function () {
+	if (!current_user_can('manage_network_options')) wp_die('Forbidden', 403);
+	check_admin_referer('nz_cache_site');
+	$in = (array) wp_unslash($_POST['nz'] ?? []);
+	$o = [];
+	foreach (NZ_CACHE_FEATURES as $f => $_) $o[$f] = in_array($in[$f] ?? '', ['on', 'off'], true) ? $in[$f] : 'inherit';
+	update_option('nz_cache_site', $o);
+	nz_cache_purge_site();
+	wp_safe_redirect(add_query_arg(['page' => 'nz-cache', 'updated' => 1], admin_url('tools.php')));
+	exit;
 });
 
 add_action('admin_bar_menu', function ($bar) {
